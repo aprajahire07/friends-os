@@ -132,7 +132,11 @@ function loadInitialState<T>(key: string, fallback: T): T {
 // Helper to save state
 function saveState<T>(key: string, value: T) {
   if (typeof window !== 'undefined') {
-    localStorage.setItem(`friend_os_${key}`, JSON.stringify(value));
+    try {
+      localStorage.setItem(`friend_os_${key}`, JSON.stringify(value));
+    } catch (e) {
+      console.warn(`Failed to persist ${key} to localStorage:`, e);
+    }
   }
 }
 
@@ -911,9 +915,9 @@ export const appStore = {
     this.syncUserSettings();
   },
 
-  logout() {
-    if (isSupabaseConfigured && supabase) {
-      supabase.auth.signOut();
+  logout(skipRemoteSignOut = false) {
+    if (!skipRemoteSignOut && isSupabaseConfigured && supabase) {
+      supabase.auth.signOut().catch(() => {});
     }
     this.currentUser = null as any;
     this.group = null;
@@ -935,8 +939,12 @@ export const appStore = {
     this.userSettings = null;
     this.privacyRevealedChats = false;
     this.privacyRevealedFriends = false;
-    localStorage.removeItem('friend_os_currentUser');
-    localStorage.removeItem('friend_os_group');
+    try {
+      localStorage.removeItem('friend_os_currentUser');
+      localStorage.removeItem('friend_os_group');
+    } catch {
+      // ignore blocked storage
+    }
     saveState('currentUser', null);
     notifyListeners();
   },

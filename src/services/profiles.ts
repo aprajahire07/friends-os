@@ -171,14 +171,29 @@ export async function createProfileInSupabase(profile: Partial<Profile> & { id: 
       .from('profiles')
       .upsert(payload, { onConflict: 'id' })
       .select('*')
-      .single();
+      .maybeSingle();
 
     if (error) {
-      console.error('Error creating profile in Supabase:', error.message);
-      return null;
+      console.warn('Full profile upsert failed, trying minimal profile fallback:', error.message);
+      const minimalPayload = {
+        id: profile.id,
+        email: profile.email,
+        full_name: profile.full_name,
+        username: profile.username || profile.email.split('@')[0],
+      };
+      const { data: minData, error: minError } = await supabase
+        .from('profiles')
+        .upsert(minimalPayload, { onConflict: 'id' })
+        .select('*')
+        .maybeSingle();
+      if (minError) {
+        console.error('Minimal profile creation failed:', minError.message);
+        return null;
+      }
+      return minData ? mapProfileFromSupabase(minData) : null;
     }
 
-    return mapProfileFromSupabase(data);
+    return data ? mapProfileFromSupabase(data) : null;
   } catch (err) {
     console.error('Failed to create profile in Supabase:', err);
     return null;

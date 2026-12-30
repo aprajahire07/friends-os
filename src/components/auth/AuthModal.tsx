@@ -151,6 +151,22 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess, initialMode = '
 
       const cleanUsername = username.trim().toLowerCase().replace(/[^a-z0-9_]/g, '');
 
+      // Check if username is already taken to prevent database conflicts
+      try {
+        const { data: existingUser } = await supabase
+          .from('profiles')
+          .select('id')
+          .eq('username', cleanUsername)
+          .maybeSingle();
+        if (existingUser) {
+          setErrorMessage(`The username "@${cleanUsername}" is already taken. Please choose another username.`);
+          setLoading(false);
+          return;
+        }
+      } catch (checkErr) {
+        // Continue if offline or RLS blocks pre-check
+      }
+
       const { data, error } = await supabase.auth.signUp({
         email: email.trim(),
         password,
@@ -158,10 +174,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess, initialMode = '
           data: {
             full_name: fullName.trim(),
             username: cleanUsername,
-            birthday,
-            college,
-            course_branch: courseBranch,
-            semester: Number(semester)
+            birthday: birthday || '2004-09-15',
+            college: college || 'GHRCEMN',
+            course_branch: courseBranch || 'Computer Science & Engineering',
+            semester: Number(semester) || 3
           }
         }
       });
@@ -203,6 +219,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess, initialMode = '
         customErr = 'Email rate limit exceeded (Supabase Free limit 3 emails/hr). Please turn OFF "Confirm email" in Supabase Dashboard (Authentication > Providers > Email) for unlimited instant signups.';
       } else if (msg.includes('user already registered') || msg.includes('already registered')) {
         customErr = 'An account with this email already exists. Please sign in instead.';
+      } else if (msg.includes('database error saving new user') || msg.includes('database error')) {
+        customErr = 'Database trigger issue: Please run the updated SQL fix in Supabase SQL Editor to make handle_new_user safe.';
       }
       
       setErrorMessage(customErr);

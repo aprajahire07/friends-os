@@ -60,11 +60,14 @@ class PWAManager {
   public registerServiceWorker() {
     if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
       window.addEventListener('load', () => {
+        const hadController = Boolean(navigator.serviceWorker.controller);
+
         navigator.serviceWorker
           .register('/sw.js', { scope: '/' })
           .then((registration) => {
             this.registration = registration;
             console.log('⚡ FRIEND OS PWA ServiceWorker Registered successfully:', registration.scope);
+            registration.update().catch(() => {});
 
             // Check for updates periodically and on registration
             registration.onupdatefound = () => {
@@ -83,10 +86,10 @@ class PWAManager {
             console.warn('PWA ServiceWorker Registration Notice:', err);
           });
 
-        // Listen for controller changes to reload seamlessly
+        // Listen for controller changes only when replacing an existing controller
         let refreshing = false;
         navigator.serviceWorker.addEventListener('controllerchange', () => {
-          if (!refreshing) {
+          if (hadController && !refreshing) {
             refreshing = true;
             window.location.reload();
           }

@@ -9,12 +9,20 @@ interface PWAStatusBarProps {
 export const PWAStatusBar: React.FC<PWAStatusBarProps> = ({ onOpenInstallModal }) => {
   const { isOnline, hasUpdate, isStandalone, canInstall, isIOS, isAndroid, applyUpdate } = usePWA();
   const [bannerDismissed, setBannerDismissed] = useState<boolean>(() => {
-    return sessionStorage.getItem('pwa_install_banner_dismissed') === 'true';
+    try {
+      return sessionStorage.getItem('pwa_install_banner_dismissed') === 'true';
+    } catch {
+      return false;
+    }
   });
 
   const handleDismissBanner = () => {
     setBannerDismissed(true);
-    sessionStorage.setItem('pwa_install_banner_dismissed', 'true');
+    try {
+      sessionStorage.setItem('pwa_install_banner_dismissed', 'true');
+    } catch {
+      // ignore blocked storage
+    }
   };
 
   return (

@@ -80,20 +80,43 @@ export const ZoomableImage: React.FC<ZoomableImageProps> = ({
     }
   };
 
-  // Wheel zoom
-  const handleWheel = (e: React.WheelEvent) => {
-    if (e.ctrlKey || e.metaKey || scale > 1 || Math.abs(e.deltaY) > 0) {
-      e.preventDefault();
-      const delta = e.deltaY < 0 ? 0.25 : -0.25;
-      setScale(prev => {
-        const next = Math.min(Math.max(prev + delta, minZoom), maxZoom);
-        if (next === 1) {
-          setPosition({ x: 0, y: 0 });
-        }
-        return next;
-      });
-    }
-  };
+  const scaleRef = useRef(scale);
+  useEffect(() => {
+    scaleRef.current = scale;
+  }, [scale]);
+
+  // Wheel & pinch zoom via non-passive native listeners (prevents Chrome passive listener errors)
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey || scaleRef.current > 1 || Math.abs(e.deltaY) > 0) {
+        e.preventDefault();
+        const delta = e.deltaY < 0 ? 0.25 : -0.25;
+        setScale(prev => {
+          const next = Math.min(Math.max(prev + delta, minZoom), maxZoom);
+          if (next === 1) {
+            setPosition({ x: 0, y: 0 });
+          }
+          return next;
+        });
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        e.preventDefault();
+      }
+    };
+
+    el.addEventListener('wheel', onWheel, { passive: false });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('touchmove', onTouchMove);
+    };
+  }, [minZoom, maxZoom]);
 
   // Mouse Drag handlers
   const handleMouseDown = (e: React.MouseEvent) => {
@@ -135,7 +158,6 @@ export const ZoomableImage: React.FC<ZoomableImageProps> = ({
 
   const handleTouchMove = (e: React.TouchEvent) => {
     if (e.touches.length === 2) {
-      e.preventDefault();
       const dist = Math.hypot(
         e.touches[0].clientX - e.touches[1].clientX,
         e.touches[0].clientY - e.touches[1].clientY
@@ -162,7 +184,6 @@ export const ZoomableImage: React.FC<ZoomableImageProps> = ({
     <div 
       ref={containerRef}
       className={`relative w-full h-full flex items-center justify-center overflow-hidden select-none group/zoom ${containerClassName}`}
-      onWheel={handleWheel}
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}

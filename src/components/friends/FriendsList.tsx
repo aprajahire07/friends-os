@@ -41,9 +41,9 @@ export const FriendsList: React.FC<FriendsListProps> = ({
   const friends = appStore.profiles;
   const filtered = friends.filter(
     f =>
-      f.full_name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      f.username.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      f.college.toLowerCase().includes(searchTerm.toLowerCase())
+      (f.full_name || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (f.username || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (f.college || '').toLowerCase().includes(searchTerm.toLowerCase())
   );
 
   const handleUpdateLocation = (e: React.FormEvent) => {

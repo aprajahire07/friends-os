@@ -76,6 +76,14 @@ export function AppContent() {
   // Reactive store state
   useAppStore();
   const currentUser = appStore.currentUser;
+  const isAdminUser = currentUser ? isUserAdmin(currentUser) : false;
+
+  // Route protection for Admin tab (kept above early returns to satisfy Rules of Hooks)
+  useEffect(() => {
+    if (currentUser && activeTab === 'admin' && !isAdminUser) {
+      setActiveTab('home');
+    }
+  }, [currentUser, activeTab, isAdminUser]);
 
   useEffect(() => {
     let mounted = true;
@@ -83,8 +91,9 @@ export function AppContent() {
     async function initSession() {
       try {
         if (isSupabaseConfigured && supabase) {
-          const sessionRes = await withTimeout(supabase.auth.getSession(), 4000, { data: { session: null }, error: null });
+          const sessionRes = await withTimeout(supabase.auth.getSession(), 4000, null);
           const session = (sessionRes as any)?.data?.session;
+          const sessionError = (sessionRes as any)?.error;
 
           if (session?.user && mounted) {
             const profile = await withTimeout(fetchProfileById(session.user.id), 4000, null);
@@ -93,8 +102,11 @@ export function AppContent() {
               // Trigger background sync without blocking interactive rendering
               appStore.syncFromSupabase();
             }
-          } else if (!appStore.currentUser && mounted) {
-            // No session and no cached user
+          } else if (sessionRes !== null && !session && !sessionError && mounted) {
+            // Supabase responded cleanly with no active session; clear any stale cached user
+            if (appStore.currentUser) {
+              appStore.logout(true);
+            }
             setAuthChecking(false);
           }
         }
@@ -114,14 +126,18 @@ export function AppContent() {
         if (event === 'PASSWORD_RECOVERY') {
           setAuthModalMode('reset_password');
         } else if (event === 'SIGNED_IN' && session?.user) {
-          const profile = await fetchProfileById(session.user.id);
-          if (profile && mounted) {
-            appStore.setCurrentUser(profile);
-            appStore.syncFromSupabase();
+          try {
+            const profile = await fetchProfileById(session.user.id);
+            if (profile && mounted) {
+              appStore.setCurrentUser(profile);
+              appStore.syncFromSupabase();
+            }
+          } catch (err) {
+            console.warn('Auth profile sync notice:', err);
           }
         } else if (event === 'SIGNED_OUT') {
           if (mounted) {
-            appStore.logout();
+            appStore.logout(true);
           }
         }
       });
@@ -220,19 +236,12 @@ export function AppContent() {
     );
   }
 
-  const isAdminUser = isUserAdmin(currentUser);
-
   // 3. Security Check: Banned user account block
   if (currentUser.is_banned && !isAdminUser) {
     return <BannedAccountView userEmail={currentUser.email} userName={currentUser.full_name} />;
   }
 
-  // 4. Route Protection for Admin Tab
-  if (activeTab === 'admin' && !isAdminUser) {
-    setActiveTab('home');
-  }
-
-  // 5. Authenticated Application
+  // 4. Authenticated Application
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans selection:bg-indigo-500 selection:text-white">
       {/* Auto Logout and Inactivity Session Guard */}

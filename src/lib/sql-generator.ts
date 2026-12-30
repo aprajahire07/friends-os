@@ -42,11 +42,43 @@ CREATE TABLE IF NOT EXISTS public.profiles (
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+-- Ensure all columns exist if table was created in older schema
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS email TEXT;
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS full_name TEXT;
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS username TEXT;
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS avatar_url TEXT;
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS birthday DATE;
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS college TEXT DEFAULT 'GHRCEMN';
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS course_branch TEXT DEFAULT 'Computer Science & Engineering';
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS semester INT DEFAULT 3;
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS role TEXT DEFAULT 'member';
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'available';
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS custom_status TEXT;
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS status_emoji TEXT DEFAULT '🟢';
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS status_preset TEXT DEFAULT '🟢 Available';
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS status_expires_at TIMESTAMPTZ;
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS current_location TEXT;
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS payment_qr_url TEXT;
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS upi_id TEXT;
+
+-- 1.1 USER SETTINGS TABLE (Auto-logout & Privacy)
+CREATE TABLE IF NOT EXISTS public.user_settings (
+  user_id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+  auto_logout_enabled BOOLEAN DEFAULT FALSE,
+  auto_logout_seconds INTEGER DEFAULT 0,
+  logout_on_leave_enabled BOOLEAN DEFAULT FALSE,
+  hide_sensitive_information BOOLEAN DEFAULT FALSE,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
 -- Trigger to prevent modifying birthday after initial creation
 CREATE OR REPLACE FUNCTION prevent_birthday_update()
 RETURNS TRIGGER AS $$
 BEGIN
-  IF OLD.birthday IS NOT NULL AND OLD.birthday IS DISTINCT FROM NEW.birthday THEN
+  IF OLD.birthday IS NOT NULL 
+     AND OLD.birthday <> '2004-09-15'::DATE 
+     AND OLD.birthday IS DISTINCT FROM NEW.birthday THEN
     RAISE EXCEPTION 'Birthday is permanent and cannot be modified after initial creation.';
   END IF;
   RETURN NEW;
@@ -58,34 +90,129 @@ CREATE TRIGGER tr_prevent_birthday_update
   BEFORE UPDATE ON public.profiles
   FOR EACH ROW EXECUTE FUNCTION prevent_birthday_update();
 
--- Trigger to auto-create profile on auth.users signup
+-- Bulletproof Trigger to auto-create profile on auth.users signup
 CREATE OR REPLACE FUNCTION public.handle_new_user()
 RETURNS TRIGGER AS $$
+DECLARE
+  v_raw_username TEXT;
+  v_username TEXT;
+  v_full_name TEXT;
+  v_birthday DATE;
+  v_college TEXT;
+  v_course TEXT;
+  v_semester INT;
+  v_conflict_count INT := 0;
 BEGIN
-  INSERT INTO public.profiles (
-    id,
-    email,
-    full_name,
-    username,
-    birthday,
-    college,
-    course_branch,
-    semester
-  )
-  VALUES (
-    NEW.id,
-    NEW.email,
-    COALESCE(NEW.raw_user_meta_data->>'full_name', SPLIT_PART(NEW.email, '@', 1)),
-    COALESCE(NEW.raw_user_meta_data->>'username', SPLIT_PART(NEW.email, '@', 1) || '_' || SUBSTRING(NEW.id::text, 1, 4)),
-    COALESCE((NEW.raw_user_meta_data->>'birthday')::date, CURRENT_DATE),
-    COALESCE(NEW.raw_user_meta_data->>'college', 'GHRCEMN'),
-    COALESCE(NEW.raw_user_meta_data->>'course_branch', 'Computer Science & Engineering'),
-    COALESCE((NEW.raw_user_meta_data->>'semester')::int, 3)
-  )
-  ON CONFLICT (id) DO NOTHING;
+  -- 1. Extract full_name safely
+  v_full_name := COALESCE(NULLIF(TRIM(NEW.raw_user_meta_data->>'full_name'), ''), SPLIT_PART(NEW.email, '@', 1));
+  IF v_full_name IS NULL OR v_full_name = '' THEN
+    v_full_name := 'Friend';
+  END IF;
+
+  -- 2. Extract and sanitize username, ensure uniqueness
+  v_raw_username := COALESCE(NULLIF(TRIM(NEW.raw_user_meta_data->>'username'), ''), SPLIT_PART(NEW.email, '@', 1));
+  IF v_raw_username IS NULL OR v_raw_username = '' THEN
+    v_raw_username := 'user_' || SUBSTRING(REPLACE(NEW.id::text, '-', ''), 1, 6);
+  END IF;
+  
+  v_username := LOWER(REGEXP_REPLACE(v_raw_username, '[^a-zA-Z0-9_]', '', 'g'));
+  IF v_username = '' THEN
+    v_username := 'user_' || SUBSTRING(REPLACE(NEW.id::text, '-', ''), 1, 6);
+  END IF;
+
+  -- Check if username already exists in profiles
+  SELECT COUNT(*) INTO v_conflict_count FROM public.profiles WHERE username = v_username AND id <> NEW.id;
+  IF v_conflict_count > 0 THEN
+    v_username := v_username || '_' || SUBSTRING(REPLACE(NEW.id::text, '-', ''), 1, 4);
+  END IF;
+
+  -- 3. Safely parse birthday
+  BEGIN
+    IF NEW.raw_user_meta_data->>'birthday' IS NOT NULL AND TRIM(NEW.raw_user_meta_data->>'birthday') <> '' THEN
+      v_birthday := (NEW.raw_user_meta_data->>'birthday')::DATE;
+    ELSE
+      v_birthday := '2004-09-15'::DATE;
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_birthday := '2004-09-15'::DATE;
+  END;
+
+  -- 4. Safely parse college & course
+  v_college := COALESCE(NULLIF(TRIM(NEW.raw_user_meta_data->>'college'), ''), 'GHRCEMN');
+  v_course := COALESCE(NULLIF(TRIM(NEW.raw_user_meta_data->>'course_branch'), ''), 'Computer Science & Engineering');
+
+  -- 5. Safely parse semester
+  BEGIN
+    IF NEW.raw_user_meta_data->>'semester' IS NOT NULL AND TRIM(NEW.raw_user_meta_data->>'semester') <> '' THEN
+      v_semester := (NEW.raw_user_meta_data->>'semester')::INT;
+    ELSE
+      v_semester := 3;
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_semester := 3;
+  END;
+
+  -- 6. Insert profile safely
+  BEGIN
+    INSERT INTO public.profiles (
+      id,
+      email,
+      full_name,
+      username,
+      birthday,
+      college,
+      course_branch,
+      semester,
+      role,
+      status,
+      status_emoji,
+      status_preset
+    )
+    VALUES (
+      NEW.id,
+      NEW.email,
+      v_full_name,
+      v_username,
+      v_birthday,
+      v_college,
+      v_course,
+      v_semester,
+      'member',
+      'available',
+      '🟢',
+      '🟢 Available'
+    )
+    ON CONFLICT (id) DO UPDATE SET
+      email = EXCLUDED.email,
+      full_name = COALESCE(NULLIF(profiles.full_name, ''), EXCLUDED.full_name),
+      updated_at = NOW();
+  EXCEPTION WHEN OTHERS THEN
+    -- Fallback minimal insert
+    BEGIN
+      INSERT INTO public.profiles (id, email, full_name, username)
+      VALUES (NEW.id, NEW.email, v_full_name, v_username || '_' || SUBSTRING(REPLACE(NEW.id::text, '-', ''), 1, 4))
+      ON CONFLICT (id) DO NOTHING;
+    EXCEPTION WHEN OTHERS THEN
+      RAISE WARNING 'handle_new_user profile fallback failed: %', SQLERRM;
+    END;
+  END;
+
+  -- 7. Initialize default user settings if table exists
+  BEGIN
+    INSERT INTO public.user_settings (user_id, auto_logout_enabled, auto_logout_seconds, logout_on_leave_enabled, hide_sensitive_information)
+    VALUES (NEW.id, false, 0, false, false)
+    ON CONFLICT (user_id) DO NOTHING;
+  EXCEPTION WHEN OTHERS THEN
+    NULL;
+  END;
+
+  RETURN NEW;
+EXCEPTION WHEN OTHERS THEN
+  -- Absolute safeguard: Never let the trigger abort the signup!
+  RAISE WARNING 'handle_new_user outer error: %', SQLERRM;
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, auth, pg_temp;
 
 DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
 CREATE TRIGGER on_auth_user_created
@@ -566,14 +693,22 @@ ALTER TABLE public.notifications ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.notes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.note_files ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.app_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.user_settings ENABLE ROW LEVEL SECURITY;
 
 -- POLICIES
 DROP POLICY IF EXISTS "Profiles select" ON public.profiles;
-CREATE POLICY "Profiles select" ON public.profiles FOR SELECT USING (auth.role() = 'authenticated');
+CREATE POLICY "Profiles select" ON public.profiles FOR SELECT USING (true);
 DROP POLICY IF EXISTS "Profiles insert" ON public.profiles;
-CREATE POLICY "Profiles insert" ON public.profiles FOR INSERT WITH CHECK (auth.uid() = id);
+CREATE POLICY "Profiles insert" ON public.profiles FOR INSERT WITH CHECK (auth.uid() = id OR auth.role() = 'service_role');
 DROP POLICY IF EXISTS "Profiles update" ON public.profiles;
 CREATE POLICY "Profiles update" ON public.profiles FOR UPDATE USING (auth.uid() = id);
+
+DROP POLICY IF EXISTS "Users can view their own settings" ON public.user_settings;
+CREATE POLICY "Users can view their own settings" ON public.user_settings FOR SELECT USING (auth.uid() = user_id);
+DROP POLICY IF EXISTS "Users can insert their own settings" ON public.user_settings;
+CREATE POLICY "Users can insert their own settings" ON public.user_settings FOR INSERT WITH CHECK (auth.uid() = user_id);
+DROP POLICY IF EXISTS "Users can update their own settings" ON public.user_settings;
+CREATE POLICY "Users can update their own settings" ON public.user_settings FOR UPDATE USING (auth.uid() = user_id);
 
 DROP POLICY IF EXISTS "Groups select" ON public.friend_groups;
 CREATE POLICY "Groups select" ON public.friend_groups FOR SELECT USING (auth.role() = 'authenticated');
@@ -819,6 +954,7 @@ ALTER TABLE public.notes REPLICA IDENTITY FULL;
 ALTER TABLE public.note_files REPLICA IDENTITY FULL;
 ALTER TABLE public.friendships REPLICA IDENTITY FULL;
 ALTER TABLE public.app_settings REPLICA IDENTITY FULL;
+ALTER TABLE public.user_settings REPLICA IDENTITY FULL;
 
 -- ENABLE REALTIME FOR ALL FRIEND OS TABLES
 DO $
@@ -853,7 +989,8 @@ BEGIN
       public.notifications,
       public.notes,
       public.note_files,
-      public.app_settings;
+      public.app_settings,
+      public.user_settings;
   EXCEPTION
     WHEN duplicate_object THEN NULL;
     WHEN others THEN NULL;
